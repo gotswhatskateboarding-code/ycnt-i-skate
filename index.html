@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<title>Aguantar</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Aguantar">
+<meta name="theme-color" content="#0d0a12">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<style>
+  :root { color-scheme: dark; font-family: "Trebuchet MS", system-ui, sans-serif; }
+  html, body { margin: 0; height: 100%; background: #0d0a12; color: #fff2d6; -webkit-text-size-adjust: 100%; }
+  body { display: flex; align-items: center; justify-content: center; box-sizing: border-box;
+    padding: max(16px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+    background: radial-gradient(ellipse at 75% 25%, #3b2a24, #0d0a12 70%); }
+  main { width: min(440px, 100%); text-align: center; }
+  img { width: 72px; height: 72px; border-radius: 16px; box-shadow: 0 6px 18px #0008; }
+  h1 { margin: 10px 0 6px; font: 900 clamp(30px, 9vmin, 52px)/.92 "Arial Rounded MT Bold", "Trebuchet MS", system-ui, sans-serif; letter-spacing: -.02em; }
+  h1 span { display: block; }
+  h1 span:first-child { color: #f25c24; font-size: .5em; letter-spacing: .02em; }
+  h1 span:last-child { color: #fff2d6; }
+  p { margin: 8px 0; color: #dccfc4; font-size: 15px; line-height: 1.35; }
+  form { display: flex; gap: 8px; margin: 14px 0 6px; }
+  input { flex: 1; min-width: 0; box-sizing: border-box; height: 48px; padding: 0 14px; border: 1px solid #ffffff40; border-radius: 12px;
+    background: #20171c; color: #fff2d6; font: 700 18px "Trebuchet MS", system-ui, sans-serif; }
+  input:focus { outline: 2px solid #f25c24; outline-offset: 2px; }
+  button { height: 48px; padding: 0 22px; border: 1px solid #d5fb9b; border-radius: 12px; background: linear-gradient(155deg, #defa9c, #a6dc65);
+    box-shadow: 0 3px 0 #547137; color: #21331a; font: 900 18px "Trebuchet MS", system-ui, sans-serif; cursor: pointer; }
+  button:disabled { opacity: .6; }
+  #msg { min-height: 1.4em; font-weight: 700; }
+  #msg.bad { color: #ff9a7a; }
+  .bar { height: 6px; margin: 6px auto 0; width: 70%; border-radius: 3px; background: #ffffff1a; overflow: hidden; visibility: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: #c7f775; transition: width .15s; }
+  .tip { font-size: 13px; color: #b9a89c; }
+  .shake { animation: shake .4s; }
+  @keyframes shake { 20%, 60% { transform: translateX(-8px); } 40%, 80% { transform: translateX(8px); } }
+  @media (max-height: 420px) { img { display: none; } h1 { margin-top: 0; } p { margin: 5px 0; } form { margin: 10px 0 4px; } }
+</style>
+</head>
+<body>
+<main>
+  <img src="icon-180.png" alt="">
+  <h1><span>YCNT_I_</span><span>AGUANTAR</span></h1>
+  <p id="intro">This game is just for friends. Type the password to play.</p>
+  <form id="form" autocomplete="on">
+    <input id="pw" type="password" name="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false"
+      enterkeyhint="go" placeholder="Password" aria-label="Password">
+    <button id="go" type="submit">Play</button>
+  </form>
+  <div class="bar" id="bar"><i id="fill"></i></div>
+  <p id="msg" role="status"></p>
+  <p class="tip">Turn the phone sideways to play. On iPhone: <b>Share</b>, then <b>Add to Home Screen</b> for a full-screen icon. The first load is big (about 149 MB, use wifi); after that it opens faster.</p>
+</main>
+<script>
+// The lock screen. game.bin is the whole Godot web export, compressed and encrypted (see web\build-web.mjs).
+// The password makes the key that opens it.
+(() => {
+  const KEY_STORE = 'ycnt_web_key';
+  const $ = id => document.getElementById(id);
+  const form = $('form'), pw = $('pw'), go = $('go'), msg = $('msg'), bar = $('bar'), fill = $('fill');
+  const say = (s, bad) => { msg.textContent = s; msg.className = bad ? 'bad' : ''; };
+  const norm = s => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const b64 = u8 => btoa(String.fromCharCode(...u8));
+  const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const store = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) {} };
+  const stored = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+  const subtle = window.crypto && crypto.subtle;
+  if (!subtle || typeof DecompressionStream === 'undefined') { say("This browser can't open the game. Try a recent Safari or Chrome.", true); go.disabled = true; return; }
+
+  // game.bin is the small locked list; the parts come after the password is known to be right
+  let binP = null;
+  const net = async r => { if (!r.ok) throw new Error('net ' + r.status); return r; };
+  function fetchBin() {
+    return binP || (binP = fetch('game.bin', { cache: 'no-cache' }).then(net).then(async r => new Uint8Array(await r.arrayBuffer()))
+      .catch(e => { binP = null; throw new Error('net ' + (e && e.message)); }));          // "net" errors never clear the saved key
+  }
+  function parts(bin) {
+    if (String.fromCharCode(...bin.subarray(0, 4)) !== 'YCN2') throw new Error('net bad file');
+    return { iter: new DataView(bin.buffer, bin.byteOffset).getUint32(4, true), salt: bin.subarray(8, 24), list: bin.subarray(24) };
+  }
+  async function keyFrom(password, salt, iter) {
+    const base = await subtle.importKey('raw', new TextEncoder().encode(norm(password)), 'PBKDF2', false, ['deriveKey']);
+    return subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, true, ['decrypt']);
+  }
+  const unlock = async (key, c, label) => subtle.decrypt({ name: 'AES-GCM', iv: c.subarray(0, 12), additionalData: new TextEncoder().encode(label) }, key, c.subarray(12));
+  const gunzip = b => new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+  // the list (throws if the key is wrong)
+  async function open(key, bin) { return JSON.parse(new TextDecoder().decode(await gunzip(await unlock(key, parts(bin).list, 'list')))); }
+  // the parts, one piece at a time as they arrive
+  async function load(key, head) {
+    const total = head.parts.reduce((a, b) => a + b, 0), out = head.files.map(() => []), where = [];
+    head.files.forEach((f, i) => { for (let k = 0; k < f.c; k++) where[f.p + k] = i; });
+    let got = 0, n = 0;
+    for (let i = 0; i < head.parts.length; i++) {
+      for (let tries = 0, n0 = n, got0 = got; ; tries++) {
+        try {
+          const r = await net(await fetch(head.id + '-' + i + '.bin')), reader = r.body.getReader();
+          let need = null, at = 0;
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            got += value.length;
+            fill.style.width = Math.min(100, got / total * 100) + '%';
+            say('Loading the game... ' + Math.floor(got / total * 100) + '%');
+            for (let o = 0; o < value.length;) {
+              if (!need) { need = new Uint8Array(head.pieces[n][1]); at = 0; }
+              const k = Math.min(need.length - at, value.length - o);
+              need.set(value.subarray(o, o + k), at); at += k; o += k;
+              if (at === need.length) {
+                let b = await unlock(key, need, head.id + ':' + n);
+                if (head.pieces[n][2]) b = await gunzip(b);
+                out[where[n]].push(new Blob([b])); n++; need = null;
+              }
+            }
+          }
+          if (need || (n < head.pieces.length && head.pieces[n][0] === i)) throw new Error('cut short');
+          break;
+        } catch (e) {
+          if (tries >= 3) throw new Error('net ' + (e && e.message));
+          for (let k = n0; k < n; k++) out[where[k]].pop();
+          n = n0; got = got0;
+          await new Promise(r => setTimeout(r, 1200 * (tries + 1)));
+        }
+      }
+    }
+    const files = {};
+    for (let i = 0; i < head.files.length; i++) files[head.files[i].n] = new Blob(out[i], { type: head.files[i].t });
+    return files;
+  }
+  // hand the files to the Godot page as blob: URLs. The page asks for index.wasm and index.pck with fetch()
+  // and its audio worklets with addModule(), so those go through the small shim below; scripts and icons
+  // are swapped into the page text.
+  async function start(files) {
+    const urls = {}, html0 = await files['index.html'].text();
+    let html = html0;
+    for (const n in files) if (n !== 'index.html') urls[n] = URL.createObjectURL(files[n]);
+    for (const n in urls) {
+      if (/\.(wasm|pck)$/.test(n)) continue;
+      for (const q of ["'", '"']) html = html.split(q + n + q).join(q + urls[n] + q);
+    }
+    const shim = '<script>(function(m){var b=function(u){return String(u).split("#")[0].split("?")[0].split("/").pop()};' +
+      'var f0=window.fetch.bind(window);window.fetch=function(i,o){var u=typeof i==="string"?i:(i&&i.url)||String(i);var k=b(u);if(!m[k])return f0(i,o);return f0(m[k],o).then(function(r){if(/\\.(wasm|pck)$/.test(k))setTimeout(function(){URL.revokeObjectURL(m[k])},15000);return r})};' +
+      'if(window.AudioWorklet&&AudioWorklet.prototype.addModule){var a0=AudioWorklet.prototype.addModule;AudioWorklet.prototype.addModule=function(u,o){return a0.call(this,m[b(u)]||u,o)}}' +
+      'var x0=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(mt,u){var k=b(u);if(m[k])arguments[1]=m[k];return x0.apply(this,arguments)};' +
+      '})(' + JSON.stringify(urls) + ');<\/script>';
+    const i = html.search(/<head[^>]*>/i);
+    if (i < 0) throw new Error('the page has no head');
+    html = html.slice(0, i) + html.slice(i).replace(/<head[^>]*>/i, m => m + shim);
+    document.open(); document.write(html); document.close();
+  }
+  function busy(on, text) { go.disabled = on; pw.disabled = on; bar.style.visibility = on ? 'visible' : 'hidden'; if (text != null) say(text); }
+
+  const NET = "Couldn't load the game. Check the internet and try again.";
+  async function run(key, head) {
+    busy(true, 'Loading the game...');
+    let files;
+    try { files = await load(key, head); } catch (e) { busy(false); say(NET, true); return; }
+    say('Starting...');
+    await start(files);
+  }
+  async function tryPassword(password) {
+    busy(true, 'Checking the password...');
+    let bin, salt, iter, key, head;
+    try { bin = await fetchBin(); ({ salt, iter } = parts(bin)); } catch (e) { busy(false); say(NET, true); return; }
+    try { key = await keyFrom(password, salt, iter); head = await open(key, bin); } catch (e) {
+      busy(false); say("That's not the password. Try again!", true);
+      form.classList.remove('shake'); void form.offsetWidth; form.classList.add('shake'); pw.select(); return;
+    }
+    store(KEY_STORE, JSON.stringify({ k: b64(new Uint8Array(await subtle.exportKey('raw', key))), s: b64(salt) }));
+    await run(key, head);
+  }
+  form.addEventListener('submit', e => { e.preventDefault(); if (norm(pw.value)) tryPassword(pw.value); else pw.focus(); });
+
+  // this phone has the key already: open the game straight away
+  (async () => {
+    fetchBin().catch(() => {});
+    let saved = null;
+    try { saved = JSON.parse(stored(KEY_STORE)); } catch (e) {}
+    if (!saved || !saved.k) return;
+    busy(true, 'Opening the game...');
+    try {
+      const bin = await fetchBin(), { salt } = parts(bin);
+      if (b64(salt) !== saved.s) throw new Error('new password');
+      var key = await subtle.importKey('raw', unb64(saved.k), { name: 'AES-GCM' }, false, ['decrypt']);
+      var head = await open(key, bin);
+    } catch (e) {
+      if (String(e.message).startsWith('net')) { busy(false); say(NET, true); return; }
+      store(KEY_STORE, null);   // the password has changed: ask again
+      busy(false, 'The password has changed. Type the new one.');
+      return;
+    }
+    await run(key, head);
+  })();
+})();
+</script>
+</body>
+</html>
